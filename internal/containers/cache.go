@@ -34,7 +34,6 @@ func (r *cachingResolver) Resolve(ctx context.Context, id string) (Container, er
 		return Container{}, err
 	}
 
-	// XXX(konishchev): HERE
 	r.cache.Add(id, container)
 	return container, nil
 }
