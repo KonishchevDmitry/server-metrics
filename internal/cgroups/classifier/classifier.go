@@ -38,7 +38,7 @@ var (
 
 	podmanBuilderPathRegex     = regexp.MustCompile(`^(?:/system\.slice|/user\.slice/user-(\d+)\.slice/user@\d+\.service/app\.slice)?/(?:crun-)?buildah-[^/]+$`)
 	podmanContainerPathRegex   = regexp.MustCompile(`^/machine\.slice/libpod(-conmon)?-([^/]+)\.scope$`)
-	podmanHealthcheckPathRegex = regexp.MustCompile(`^/(?:system\.slice|user\.slice/user-(\d+)\.slice/user@\d+\.service/app\.slice)/([0-9a-f]{64})-[0-9a-f]{16}\.service$`)
+	podmanHealthcheckPathRegex = regexp.MustCompile(`^/(?:system\.slice|user\.slice/user-(\d+)\.slice/user@\d+\.service/app\.slice)/(?:libpod-healthcheck-)?([0-9a-f]{64})-[0-9a-f]{16}\.service$`)
 
 	userSliceNameRegex = regexp.MustCompile(`^user-(\d+)\.slice$`)
 	userSlicePathRegex = regexp.MustCompile(`^/user\.slice(/user-(\d+)\.slice(/user@\d+\.service(/(?:app|session)\.slice(?:/(?:app|session)-[^/]+\.slice)?)?)?)?$`)
