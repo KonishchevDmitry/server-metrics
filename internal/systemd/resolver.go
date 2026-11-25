@@ -27,34 +27,34 @@ var (
 	}
 )
 
-type RunResolver interface {
-	Resolve(ctx context.Context, scope string) (mo.Option[string], error)
+type Resolver interface {
+	ResolveRun(ctx context.Context, scope string) (mo.Option[string], error)
 	Close()
 }
 
-type runResolver struct {
+type resolver struct {
 	lock       sync.Mutex
 	connection mo.Option[*dbus.Conn]
 
-	cache *lru.Cache[string, mo.Option[string]]
+	runScopesCache *lru.Cache[string, mo.Option[string]]
 }
 
-func NewRunResolver() RunResolver {
-	cache, err := lru.New[string, mo.Option[string]](10)
+func NewResolver() Resolver {
+	runScopesCache, err := lru.New[string, mo.Option[string]](10)
 	if err != nil {
 		panic(err)
 	}
-	return &runResolver{cache: cache}
+	return &resolver{runScopesCache: runScopesCache}
 }
 
-func (r *runResolver) Resolve(ctx context.Context, scope string) (mo.Option[string], error) {
+func (r *resolver) ResolveRun(ctx context.Context, scope string) (mo.Option[string], error) {
 	var none mo.Option[string]
 	if !RunScopeRegex.MatchString(scope) {
 		return none, errors.New("invalid systemd-run scope")
 	}
 
-	if service, ok := r.cache.Get(scope); ok {
-		return service, nil
+	if executable, ok := r.runScopesCache.Get(scope); ok {
+		return executable, nil
 	}
 
 	connection, err := r.getConnection()
@@ -69,22 +69,21 @@ func (r *runResolver) Resolve(ctx context.Context, scope string) (mo.Option[stri
 		return none, fmt.Errorf("invalid unit description: %w", err)
 	}
 
-	var service mo.Option[string]
+	var executable mo.Option[string]
 	// Example: `[systemd-run] /usr/libexec/podman/aardvark-dns --config /run/containers/networks/aardvark-dns -p 53 run`
 	if command, ok := strings.CutPrefix(description, "[systemd-run] "); ok {
 		executablePath, _, _ := strings.Cut(command, " ")
 		executableName := path.Base(executablePath)
-
 		if slices.Contains(knownRunBinaries, executableName) {
-			service = mo.Some(executableName)
+			executable = mo.Some(executableName)
 		}
 	}
 
-	r.cache.Add(scope, service)
-	return service, nil
+	r.runScopesCache.Add(scope, executable)
+	return executable, nil
 }
 
-func (r *runResolver) Close() {
+func (r *resolver) Close() {
 	r.lock.Lock()
 	defer r.lock.Unlock()
 
@@ -94,7 +93,7 @@ func (r *runResolver) Close() {
 	}
 }
 
-func (r *runResolver) getConnection() (*dbus.Conn, error) {
+func (r *resolver) getConnection() (*dbus.Conn, error) {
 	r.lock.Lock()
 	defer r.lock.Unlock()
 
@@ -106,7 +105,7 @@ func (r *runResolver) getConnection() (*dbus.Conn, error) {
 		r.connection = mo.None[*dbus.Conn]()
 	}
 
-	connection, err := dbus.NewWithContext(context.Background())
+	connection, err := dbus.NewSystemConnectionContext(context.Background())
 	if err != nil {
 		return nil, err
 	}

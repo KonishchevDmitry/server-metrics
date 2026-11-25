@@ -12,10 +12,16 @@ podman build --cgroup-parent "/system.slice/buildah-$(uuidgen).scope" --tag "$na
 args=(
     --pid host --cgroupns host --network host --read-only --read-only-tmpfs=false
     --cap-drop ALL --cap-add NET_ADMIN --cap-add SYSLOG --security-opt no-new-privileges
+
     --device /dev/kmsg:/dev/kmsg:r
     --mount type=bind,src=/dev,dst=/dev,readonly
     --mount type=bind,src=/sys,dst=/sys,readonly
+
     --mount type=bind,src=/etc/passwd,dst=/etc/passwd,readonly
+    # https://github.com/coreos/go-systemd uses old version of dbus package which doesn't yet choose between /run and
+    # /var/run for dbus socket and hardcodes the later one – https://github.com/godbus/dbus/blob/v5.1.0/conn_unix.go#L9,
+    # so /var/run must be used.
+    --mount type=bind,src=/run/dbus/system_bus_socket,dst=/var/run/dbus/system_bus_socket,readonly
     --mount type=bind,src=/run/podman/podman.sock,dst=/run/podman/podman.sock,readonly
     --mount type=bind,src=/run/systemd/journal/socket,dst=/run/systemd/journal/socket,readonly
 )

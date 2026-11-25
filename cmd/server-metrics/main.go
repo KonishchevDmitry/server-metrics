@@ -22,6 +22,7 @@ import (
 	"github.com/KonishchevDmitry/server-metrics/internal/network"
 	"github.com/KonishchevDmitry/server-metrics/internal/server"
 	"github.com/KonishchevDmitry/server-metrics/internal/slab"
+	"github.com/KonishchevDmitry/server-metrics/internal/systemd"
 	"github.com/KonishchevDmitry/server-metrics/internal/users"
 	"github.com/KonishchevDmitry/server-metrics/internal/zswap"
 )
@@ -137,6 +138,9 @@ func execute(cmd *cobra.Command) error {
 		}
 	}()
 
+	systemdResolver := systemd.NewResolver()
+	defer systemdResolver.Close()
+
 	var maxRaceRetries, maxActiveRaces int
 	if !develMode {
 		maxRaceRetries = 2
@@ -144,7 +148,7 @@ func execute(cmd *cobra.Command) error {
 	}
 
 	raceController := cgroups.NewRaceController(logger, maxRaceRetries, maxActiveRaces)
-	cgroupClassifier := cgroupclassifier.New(users.NewResolver(), dockerResolver, podmanResolver)
+	cgroupClassifier := cgroupclassifier.New(users.NewResolver(), dockerResolver, podmanResolver, systemdResolver)
 
 	cgroupsCollector := cgroupscollector.NewCollector(logger, cgroupClassifier, raceController)
 	if err := register(cgroupsCollector); err != nil {

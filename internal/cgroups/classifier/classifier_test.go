@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/KonishchevDmitry/server-metrics/internal/containers"
+	"github.com/KonishchevDmitry/server-metrics/internal/systemd"
 	"github.com/KonishchevDmitry/server-metrics/internal/users"
 )
 
@@ -34,7 +35,13 @@ func TestClassifier(t *testing.T) {
 		require.NoError(t, podmanResolver.Close())
 	}()
 
-	classifier := New(userResolver, dockerResolver, podmanResolver)
+	systemdResolver := systemd.NewResolverMock(map[string]mo.Option[string]{
+		"run-p1234-i1234.scope": mo.None[string](),
+		"run-p4567-i4567.scope": mo.Some("aardvark-dns"),
+	})
+	defer systemdResolver.Close()
+
+	classifier := New(userResolver, dockerResolver, podmanResolver, systemdResolver)
 
 	traverse := mo.None[[]string]()
 	total := func(exclude ...string) mo.Option[[]string] {
@@ -59,6 +66,8 @@ func TestClassifier(t *testing.T) {
 		{"/system.slice/libpod-healthcheck-cdbcfe0c9ba72a9908bca0d50f438275178f5e94229ac54e2ea9bd71e70e4134-20bd978843cc5ad8.service", "server-metrics/healthcheck", total()},
 		{"/system.slice/libpod-healthcheck-dc9145bfa6eeb9f415dea90c2eaabbac6f35e844cfc71f25cf3c4567773a0d83-522f7b6f4c650c72.service", "podman-containers/healthcheck", total()},
 		{"/system.slice/nginx.service", "nginx", total()},
+		{"/system.slice/run-p1234-i1234.scope", "systemd-run", total()},
+		{"/system.slice/run-p4567-i4567.scope", "aardvark-dns.run", total()},
 		{"/system.slice/snap.shadowsocks-rust.ssserver-daemon-b5bad6a9-8ff1-4730-9f03-83b9d5998ddd.scope", "ssserver-daemon", traverse},
 		{`/system.slice/system-dbus\x2d:1.4\x2dorg.fedoraproject.SetroubleshootPrivileged.slice`, "dbus:org.fedoraproject.SetroubleshootPrivileged", total()},
 		{`/system.slice/system-openvpn\x2dserver.slice`, "", traverse},
@@ -76,6 +85,7 @@ func TestClassifier(t *testing.T) {
 		{"/user.slice/user-1000.slice/user@1000.service/app.slice/dbus.socket", "dmitry/dbus.socket", traverse},
 		{"/user.slice/user-1000.slice/user@1000.service/app.slice/app-vm.slice", "", traverse},
 		{"/user.slice/user-1000.slice/user@1000.service/app.slice/app-vm.slice/vm@linux.service", "dmitry/vm@linux", total()},
+		{"/user.slice/user-1000.slice/user@1000.service/app.slice/run-p485021-i495645.scope", "dmitry/systemd-run", total()},
 		{"/user.slice/user-1000.slice/user@1000.service/app.slice/ssh-agent.service", "dmitry/ssh-agent", total()},
 		{"/user.slice/user-1000.slice/user@1000.service/app.slice/snap.go.go-345c278e-7032-498e-8348-5c092e5d3623.scope", "dmitry/go", traverse},
 		{"/user.slice/user-1000.slice/user@1000.service/app.slice/snap.shadowsocks-rust.ssserver-6f2a6b45-86b0-43fc-944f-d367b51e6c2f.scope", "dmitry/ssserver", traverse},

@@ -11,6 +11,7 @@ import (
 	"github.com/samber/mo"
 
 	"github.com/KonishchevDmitry/server-metrics/internal/containers"
+	"github.com/KonishchevDmitry/server-metrics/internal/systemd"
 	"github.com/KonishchevDmitry/server-metrics/internal/users"
 )
 
@@ -20,16 +21,18 @@ type Classification struct {
 }
 
 type Classifier struct {
-	users  users.Resolver
-	docker containers.Resolver
-	podman containers.Resolver
+	users   users.Resolver
+	docker  containers.Resolver
+	podman  containers.Resolver
+	systemd systemd.Resolver
 }
 
-func New(users users.Resolver, docker containers.Resolver, podman containers.Resolver) *Classifier {
+func New(users users.Resolver, docker containers.Resolver, podman containers.Resolver, systemd systemd.Resolver) *Classifier {
 	return &Classifier{
-		users:  users,
-		docker: docker,
-		podman: podman,
+		users:   users,
+		docker:  docker,
+		podman:  podman,
+		systemd: systemd,
 	}
 }
 
@@ -164,7 +167,7 @@ func (c *Classifier) ClassifySlice(ctx context.Context, name string) (Classifica
 			// placed here first and only then is being moved to init.scope
 
 			return Classification{
-				Service:        user.user,
+				Service:        user.user.MustGet(),
 				TotalExcluding: mo.Some([]string{"app.slice", "init.scope"}),
 			}, true, nil
 		}
@@ -256,6 +259,21 @@ func (c *Classifier) classifyServiceSliceChild(ctx context.Context, context clas
 		return context.classify(match[1])
 	}
 
+	// `systemd-run [--user] --scope <command>` creates the following scopes:
+	// * /system.slice/run-p1813-i4527.scope
+	// * /user.slice/user-1000.slice/user@1000.service/app.slice/run-p485021-i495645.scope
+	if systemd.RunScopeRegex.MatchString(name) {
+		service := "systemd-run"
+		if context.user.IsNone() {
+			if executable, err := c.systemd.ResolveRun(ctx, name); err != nil {
+				return Classification{}, false, err
+			} else if executable, ok := executable.Get(); ok {
+				service = fmt.Sprintf("%s.run", executable)
+			}
+		}
+		return context.classifyTotal(service)
+	}
+
 	return Classification{}, false, nil
 }
 
@@ -273,25 +291,25 @@ func (c *Classifier) getUserContext(uidMatch string) (classifyContext, error) {
 
 	return classifyContext{
 		slice: "app",
-		user:  name,
+		user:  mo.Some(name),
 	}, nil
 }
 
 type classifyContext struct {
 	slice string
-	user  string
+	user  mo.Option[string]
 }
 
 func (c classifyContext) classify(service string) (Classification, bool, error) {
-	if c.user != "" {
-		service = fmt.Sprintf("%s/%s", c.user, service)
+	if user, ok := c.user.Get(); ok {
+		service = fmt.Sprintf("%s/%s", user, service)
 	}
 	return Classification{Service: service}, true, nil
 }
 
 func (c classifyContext) classifyTotal(service string, exclude ...string) (Classification, bool, error) {
-	if c.user != "" {
-		service = fmt.Sprintf("%s/%s", c.user, service)
+	if user, ok := c.user.Get(); ok {
+		service = fmt.Sprintf("%s/%s", user, service)
 	}
 	return Classification{
 		Service:        service,
