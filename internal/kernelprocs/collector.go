@@ -19,13 +19,14 @@ import (
 	"github.com/KonishchevDmitry/server-metrics/internal/cgroups"
 )
 
+const kworkers = "kworkers"
+
 type Collector struct {
 	logger         *zap.SugaredLogger
 	clockFrequency float64
 
 	lock          sync.Mutex
-	kworkers      map[int]uint64
-	kworkersUsage uint64
+	processGroups map[string]*processGroup
 }
 
 var _ prometheus.Collector = &Collector{}
@@ -36,10 +37,15 @@ func NewCollector(logger *zap.SugaredLogger) (*Collector, error) {
 		return nil, fmt.Errorf("Failed to get SC_CLK_TCK value: %w", err)
 	}
 
+	processGroups := make(map[string]*processGroup)
+	for _, name := range []string{kworkers, "psimon"} {
+		processGroups[name] = newProcessGroup(name)
+	}
+
 	return &Collector{
 		logger:         logger,
 		clockFrequency: float64(clockFrequency),
-		kworkers:       make(map[int]uint64),
+		processGroups:  processGroups,
 	}, nil
 }
 
@@ -56,9 +62,14 @@ func (c *Collector) Collect(metrics chan<- prometheus.Metric) {
 }
 
 func (c *Collector) observe(ctx context.Context, metrics chan<- prometheus.Metric) error {
-	const kworkersName = "kworkers"
-
 	group := cgroups.NewGroup("/", nil)
+
+	names := make(map[string]struct{}, len(c.processGroups))
+	for name := range c.processGroups {
+		names[name] = struct{}{}
+	}
+
+	processGroupUsage := make(map[string]map[int]uint64, len(c.processGroups))
 
 	pids, exists, err := group.PIDs()
 	if err != nil {
@@ -67,15 +78,10 @@ func (c *Collector) observe(ctx context.Context, metrics chan<- prometheus.Metri
 		return fmt.Errorf("%q is not mounted", group.Path())
 	}
 
-	kworkers := make(map[int]uint64)
-	names := map[string]struct{}{kworkersName: {}}
-
 	logging.L(ctx).Debugf("Kernel CPU usage:")
 
 	c.lock.Lock()
 	defer c.lock.Unlock()
-
-	kworkersUsage := c.kworkersUsage
 
 	for _, pid := range pids {
 		path := fmt.Sprintf("/proc/%d/stat", pid)
@@ -109,19 +115,18 @@ func (c *Collector) observe(ctx context.Context, metrics chan<- prometheus.Metri
 			continue
 		}
 
-		// kworker processes constantly change their names displaying currently processing task, so we can't collect
-		// they by name.
-		if strings.HasPrefix(stat.name, "kworker/") {
-			kworkers[pid] = stat.usage
-
-			if prevUsage, ok := c.kworkers[pid]; ok {
-				if stat.usage < prevUsage {
-					logging.L(ctx).Errorf("Got CPU usage decrease for #%d kworker.", pid)
-				} else {
-					kworkersUsage += stat.usage - prevUsage
-				}
+		processGroup, ok := c.processGroups[stat.name]
+		// kworkers change their names to describe the current task
+		if !ok && strings.HasPrefix(stat.name, "kworker/") {
+			processGroup, ok = c.processGroups[kworkers], true
+		}
+		if ok {
+			pidUsage, ok := processGroupUsage[processGroup.name]
+			if !ok {
+				pidUsage = make(map[int]uint64)
+				processGroupUsage[processGroup.name] = pidUsage
 			}
-
+			pidUsage[pid] = stat.usage
 			continue
 		} else if stat.usage == 0 {
 			continue
@@ -138,14 +143,40 @@ func (c *Collector) observe(ctx context.Context, metrics chan<- prometheus.Metri
 		metrics <- prometheus.MustNewConstMetric(cpuUsageMetric, prometheus.CounterValue, usage, stat.name)
 	}
 
-	c.kworkers = kworkers
-	c.kworkersUsage = kworkersUsage
-
-	usage := float64(kworkersUsage) / c.clockFrequency
-	logging.L(ctx).Debugf("* %s: %v", kworkersName, usage)
-	metrics <- prometheus.MustNewConstMetric(cpuUsageMetric, prometheus.CounterValue, usage, kworkersName)
+	for name, group := range c.processGroups {
+		clockUsage := group.collect(ctx, processGroupUsage[name])
+		usage := float64(clockUsage) / float64(c.clockFrequency)
+		logging.L(ctx).Debugf("* %s: %v", name, usage)
+		metrics <- prometheus.MustNewConstMetric(cpuUsageMetric, prometheus.CounterValue, usage, name)
+	}
 
 	return nil
+}
+
+type processGroup struct {
+	name       string
+	pidUsage   map[int]uint64
+	totalUsage uint64
+}
+
+func newProcessGroup(name string) *processGroup {
+	return &processGroup{name: name}
+}
+
+func (g *processGroup) collect(ctx context.Context, pidUsage map[int]uint64) uint64 {
+	for pid, usage := range pidUsage {
+		prevUsage, ok := g.pidUsage[pid]
+		if !ok {
+			continue
+		} else if usage < prevUsage {
+			logging.L(ctx).Errorf("Got CPU usage decrease for #%d (%s).", pid, g.name)
+			continue
+		}
+		g.totalUsage += usage - prevUsage
+	}
+
+	g.pidUsage = pidUsage
+	return g.totalUsage
 }
 
 type procStat struct {
